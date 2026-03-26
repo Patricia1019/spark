@@ -21,7 +21,7 @@ class TeleopPIDPolicy(BasePolicy):
         # K_p = 10.0 * np.ones(len(self.robot_cfg.Control))
         # K_d = 0.0 * np.ones(len(self.robot_cfg.Control))
         # NOTE: Parameters for sim robot open loop control with fbk pos and vel
-        K_p = 1.0 * np.ones(len(self.robot_cfg.Control))
+        K_p = 100.0 * np.ones(len(self.robot_cfg.Control))
         K_d = 0.0 * np.ones(len(self.robot_cfg.Control))
         dof_vel_nominal = K_p * (dof_pos_target - dof_pos_current) + K_d * (dof_vel_target - dof_vel_current)
         nominal_control = np.linalg.pinv(self.robot_cfg.dynamics_g(dof_pos_current)) @ dof_vel_nominal

@@ -63,36 +63,36 @@ else
 fi
 
 # Step 1: Create Conda environment
-if [[ "$ENV_EXISTS" == true ]]; then
-  echo "Step 1: Conda environment '$ENV_NAME' already exists. Activating it."
-else
-  echo "Step 1: Creating Conda environment: $ENV_NAME"
-  conda create --name $ENV_NAME "python=3.10" -y || handle_error "Failed to create Conda environment $ENV_NAME using 'conda create --name $ENV_NAME python=3.10'"
-fi
+# if [[ "$ENV_EXISTS" == true ]]; then
+#   echo "Step 1: Conda environment '$ENV_NAME' already exists. Activating it."
+# else
+#   echo "Step 1: Creating Conda environment: $ENV_NAME"
+#   conda create --name $ENV_NAME "python=3.10" -y || handle_error "Failed to create Conda environment $ENV_NAME using 'conda create --name $ENV_NAME python=3.10'"
+# fi
 
-# Step 2: Activate the environment
-echo "Step 2: Activating Conda environment: $ENV_NAME"
-conda activate $ENV_NAME || handle_error "Failed to activate Conda environment $ENV_NAME using 'conda activate $ENV_NAME'"
+# # Step 2: Activate the environment
+# echo "Step 2: Activating Conda environment: $ENV_NAME"
+# conda activate $ENV_NAME || handle_error "Failed to activate Conda environment $ENV_NAME using 'conda activate $ENV_NAME'"
 
-# Step 4: Install numpy=2.0
-echo "Step 3: Installing numpy=2.0"
-conda install numpy=2.0 -y || handle_error "Failed to install numpy=2.0 using 'conda install numpy=2.0'"
+# # Step 4: Install numpy=2.0
+# echo "Step 3: Installing numpy=2.0"
+# conda install numpy=2.0 -y || handle_error "Failed to install numpy=2.0 using 'conda install numpy=2.0'"
 
-# Step 3: Install Pinocchio
-echo "Step 4: Installing Pinocchio"
-conda install -c conda-forge pinocchio=3.2.0 -y || handle_error "Failed to install Pinocchio using 'conda install -c conda-forge pinocchio=3.2.0'"
+# # Step 3: Install Pinocchio
+# echo "Step 4: Installing Pinocchio"
+# conda install -c conda-forge pinocchio=3.2.0 -y || handle_error "Failed to install Pinocchio using 'conda install -c conda-forge pinocchio=3.2.0'"
 
-# Step 5: Install core Python packages
-echo "Step 5: Installing core Python packages"
+# # Step 5: Install core Python packages
+# echo "Step 5: Installing core Python packages"
 
-# Declare the array of core Python packages
-core_packages=("scipy" "numba" "casadi" "matplotlib" "mujoco" "pyyaml" "osqp" "tensorboardX" "torch" "scikit-image" "tensorboard" "onnx" "onnx2torch" "ipdb" "meshcat" "opencv-python")
+# # Declare the array of core Python packages
+# core_packages=("scipy" "numba" "casadi" "matplotlib" "mujoco" "pyyaml" "osqp" "tensorboardX" "torch" "scikit-image" "tensorboard" "onnx" "onnx2torch" "ipdb" "meshcat" "opencv-python")
 
-# Iterate through each package in the array
-for package in "${core_packages[@]}"; do
-    echo "Installing $package..."
-    pip install "$package" || handle_error "Failed to install Python package $package using 'pip install $package'"
-done
+# # Iterate through each package in the array
+# for package in "${core_packages[@]}"; do
+#     echo "Installing $package..."
+#     pip install "$package" || handle_error "Failed to install Python package $package using 'pip install $package'"
+# done
 
 # Step 6: Install spark_* modules
 echo "Step 6: Installing spark_* modules"
@@ -120,21 +120,21 @@ done
 echo "All spark_* modules installed successfully!"
 
 # Step 7: Conditionally install ROS dependencies
-if $INSTALL_ROS; then
-    echo "Step 7: Installing ROS dependencies"
+# if $INSTALL_ROS; then
+#     echo "Step 7: Installing ROS dependencies"
 
-    # Declare the array of ROS packages
-    ros_packages=("yaml" "rospkg" "catkin_pkg")
+#     # Declare the array of ROS packages
+#     ros_packages=("yaml" "rospkg" "catkin_pkg")
 
-    # Iterate through each package in the array
-    for package in "${ros_packages[@]}"; do
-        echo "Installing $package..."
-        conda install conda-forge::"$package" -y || handle_error "Failed to install ROS package $package using 'conda install -c conda-forge $package'"
-    done
+#     # Iterate through each package in the array
+#     for package in "${ros_packages[@]}"; do
+#         echo "Installing $package..."
+#         conda install conda-forge::"$package" -y || handle_error "Failed to install ROS package $package using 'conda install -c conda-forge $package'"
+#     done
 
-    echo "ROS dependencies installed successfully!"
-else
-    echo "Step 7: Skipping ROS dependencies installation. Use '--ros' if ROS-related utilities are needed."
-fi
+#     echo "ROS dependencies installed successfully!"
+# else
+#     echo "Step 7: Skipping ROS dependencies installation. Use '--ros' if ROS-related utilities are needed."
+# fi
 
-echo "Installation process completed successfully!"
+# echo "Installation process completed successfully!"

@@ -1,6 +1,6 @@
 from spark_pipeline.base.base_pipeline import BasePipeline
 from spark_pipeline.teleop.teleop_pipeline_config import TeleopPipelineConfig 
-from spark_utils import VizColor, Logger, DataBuffer, compute_masked_distance_matrix
+from spark_utils import VizColor, Logger, DataBuffer, compute_masked_distance_matrix, transformation_to_pos_quat
 from spark_pipeline import SPARK_PIPELINE_ROOT
 import numpy as np
 from collections import OrderedDict
@@ -186,6 +186,33 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
             
         if self.cfg.metric_selection.trigger_safe_controller:
             self.data_buffer.add("trigger_safe", self.action_info["trigger_safe"])
+        
+        # ------------------------- diffusion-policy dataset ------------------------- #
+        q = self.agent_feedback["dof_pos_fbk"].copy()
+
+        if "dof_vel_fbk" in self.agent_feedback:
+            dq = self.agent_feedback["dof_vel_fbk"].copy()
+        else:
+            # fallback: finite difference if needed
+            if hasattr(self, "_prev_q"):
+                dq = (q - self._prev_q) / max(self.loop_time, 1e-6)
+            else:
+                dq = np.zeros_like(q)
+
+        self._prev_q = q.copy()
+
+        # choose one target arm for Gen3 single-arm case
+        goal = self.task_info["goal_teleop"]["right"] if "right" in self.task_info["goal_teleop"] else self.task_info["goal_teleop"]["left"]
+        goal_T = goal[0] if isinstance(goal, np.ndarray) and goal.ndim == 3 else goal
+
+        xyz = goal_T[:3, 3]
+        _, quat = transformation_to_pos_quat(goal_T)
+
+        obs = np.concatenate([q, dq], axis=0).astype(np.float32)
+        act = np.concatenate([xyz, quat], axis=0).astype(np.float32)
+
+        self.data_buffer.add("observations", obs)
+        self.data_buffer.add("actions", act)
     
     def render(self):
         if self.cfg.env.agent.enable_viewer:

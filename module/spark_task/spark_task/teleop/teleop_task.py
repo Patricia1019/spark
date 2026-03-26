@@ -3,6 +3,7 @@ from spark_utils import Geometry, VizColor
 from spark_utils import pos_quat_to_transformation, transformation_to_pos_quat
 from scipy.spatial.transform import Rotation as R
 import numpy as np
+import pdb
 
 class TaskObject3D():
     def __init__(self, **kwargs):
@@ -109,6 +110,8 @@ class TeleopTask(BaseTask):
         self.enable_ros = kwargs.get("enable_ros", False) # Enable ROS integration
         if self.enable_ros:
             self.ros_args = kwargs["ros_params"]     
+            self._warned_missing_ee_pose = False
+            self._warned_missing_ee_vel = False
             self._init_ros()
         
     def _init_ros(self):
@@ -120,6 +123,9 @@ class TeleopTask(BaseTask):
         # data buf
         self.robot_command = Float64MultiArray()
         self.robot_state = Float64MultiArray()
+        self.robot_joint_vel = Float64MultiArray()
+        self.robot_ee_pose = Float64MultiArray()
+        self.robot_ee_vel = Float64MultiArray()
 
         
         self.rospy = rospy
@@ -127,6 +133,24 @@ class TeleopTask(BaseTask):
         # publisher
         self.robot_command_pub =  self.rospy.Publisher(self.ros_args["robot_command_topic"], Float64MultiArray, queue_size=17)
         self.robot_state_pub =  self.rospy.Publisher(self.ros_args["robot_state_topic"], Float64MultiArray, queue_size=17)
+
+        # Optional publishers. These are enabled only when topics are provided in ros_params.
+        self.robot_joint_vel_pub = None
+        self.robot_ee_pose_pub = None
+        self.robot_ee_vel_pub = None
+
+        if "robot_joint_vel_topic" in self.ros_args:
+            self.robot_joint_vel_pub = self.rospy.Publisher(
+                self.ros_args["robot_joint_vel_topic"], Float64MultiArray, queue_size=17
+            )
+        if "robot_ee_pose_topic" in self.ros_args:
+            self.robot_ee_pose_pub = self.rospy.Publisher(
+                self.ros_args["robot_ee_pose_topic"], Float64MultiArray, queue_size=17
+            )
+        if "robot_ee_vel_topic" in self.ros_args:
+            self.robot_ee_vel_pub = self.rospy.Publisher(
+                self.ros_args["robot_ee_vel_topic"], Float64MultiArray, queue_size=17
+            )
         
         # subscriber
         self.robot_teleop_sub = self.rospy.Subscriber(self.ros_args["robot_teleop_topic"], Float64MultiArray, self._teleop_goal_callback)
@@ -306,6 +330,7 @@ class TeleopTask(BaseTask):
         # update task objects for next iteration
         self._update_robot_goal(feedback)
         self._update_obstacle_task(feedback)
+        self.pub_robot_state(feedback)
         # self.pub_agent_pos()
 
         # if self.enable_ros:
@@ -353,9 +378,20 @@ class TeleopTask(BaseTask):
         self.right_gripper_goal = data.data
 
     def _teleop_goal_callback(self, data):
-        self.robot_goal_left.frame_callback = np.array(data.data[:16]).reshape(4,4)
-        self.robot_goal_right.frame_callback = np.array(data.data[16:]).reshape(4,4)
-        pass
+        flat = np.asarray(data.data, dtype=np.float64)
+
+        if flat.size < 16:
+            print(f"[teleop_goal_callback] Bad length: {flat.size} (<16)")
+            return
+
+        # For dual-arm, expect 2x 4x4 transforms (left then right) => 32 floats.
+        # For single-arm, accept 1x 4x4 transform (right) => 16 floats.
+        if self.use_dual_arm and flat.size >= 32 and hasattr(self, "robot_goal_left"):
+            self.robot_goal_left.frame_callback = flat[:16].reshape(4, 4)
+            self.robot_goal_right.frame_callback = flat[16:32].reshape(4, 4)
+        else:
+            self.robot_goal_right.frame_callback = flat[:16].reshape(4, 4)
+        return
         
     def _obstacle_state_callback(self, data):
         for i in range(self.num_obstacle_task):
@@ -383,10 +419,112 @@ class TeleopTask(BaseTask):
             self.robot_command.data = command
             self.robot_command_pub.publish(self.robot_command)
         
-    def pub_robot_state(self, action_info = None):
+    def pub_robot_state(self, feedback_data = None):
         if self.enable_ros:
-            self.robot_state.data = self.agent.get_feedback()["dof_pos_fbk"]
+            if isinstance(feedback_data, dict) and "dof_pos_fbk" in feedback_data:
+                feedback = feedback_data
+            else:
+                feedback = self.agent.get_feedback()
+
+            self.robot_state.data = feedback["dof_pos_fbk"]
             self.robot_state_pub.publish(self.robot_state)
+
+            # Publish joint velocity only if feedback already provides it.
+            if self.robot_joint_vel_pub is not None and "dof_vel_fbk" in feedback:
+                self.robot_joint_vel.data = feedback["dof_vel_fbk"]
+                self.robot_joint_vel_pub.publish(self.robot_joint_vel)
+
+            ee_pose, ee_vel = self._compute_primary_ee_state_from_kinematics(feedback)
+
+            if self.robot_ee_pose_pub is not None:
+                if ee_pose is not None:
+                    self.robot_ee_pose.data = np.asarray(ee_pose).reshape(-1)
+                    self.robot_ee_pose_pub.publish(self.robot_ee_pose)
+                elif not self._warned_missing_ee_pose:
+                    print("[teleop_task] EE pose unavailable from kinematics; skipping EE pose publish.")
+                    self._warned_missing_ee_pose = True
+
+            if self.robot_ee_vel_pub is not None:
+                if ee_vel is not None:
+                    self.robot_ee_vel.data = np.asarray(ee_vel).reshape(-1)
+                    self.robot_ee_vel_pub.publish(self.robot_ee_vel)
+                elif not self._warned_missing_ee_vel:
+                    print("[teleop_task] EE velocity unavailable from kinematics; skipping EE velocity publish.")
+                    self._warned_missing_ee_vel = True
+
+    def _select_primary_ee_frame_name(self):
+        frames = getattr(self.robot_cfg, "Frames", None)
+        if frames is None:
+            return None
+
+        if hasattr(frames, "R_ee"):
+            return "R_ee"
+        if hasattr(frames, "L_ee"):
+            return "L_ee"
+
+        for frame in frames:
+            if "ee" in frame.name.lower():
+                return frame.name
+        return None
+
+    def _compute_primary_ee_state_from_kinematics(self, feedback):
+        frame_name = self._select_primary_ee_frame_name()
+        if frame_name is None:
+            return None, None
+
+        try:
+            if "state" in feedback:
+                dof_pos = self.robot_cfg.decompose_state_to_dof_pos(feedback["state"])
+            elif "dof_pos_fbk" in feedback:
+                dof_pos = feedback["dof_pos_fbk"]
+            else:
+                return None, None
+
+            dof_vel = feedback.get("dof_vel_fbk", None)
+            if dof_vel is not None:
+                try:
+                    self.robot_kinematics.pre_computation(dof_pos, dof_vel)
+                except TypeError:
+                    self.robot_kinematics.pre_computation(dof_pos)
+            else:
+                self.robot_kinematics.pre_computation(dof_pos)
+
+            frames_base = self.robot_kinematics.get_forward_kinematics()
+
+            ee_idx = None
+            for frame in self.robot_cfg.Frames:
+                if frame.name == frame_name:
+                    ee_idx = int(frame)
+                    break
+            if ee_idx is None:
+                return None, None
+
+            ee_T_base = frames_base[ee_idx]
+            base_T_world = feedback.get("robot_base_frame", np.eye(4))
+            ee_T_world = base_T_world @ ee_T_base
+
+            ee_pos, ee_quat = transformation_to_pos_quat(ee_T_world)
+            ee_pose = np.concatenate([ee_pos, ee_quat], axis=0).astype(np.float64)
+
+            ee_vel = None
+            if dof_vel is not None and hasattr(self.robot_kinematics, "get_jacobian"):
+                J = self.robot_kinematics.get_jacobian(frame_name)
+                twist_base = J @ dof_vel
+                R_bw = base_T_world[:3, :3]
+                v_world = R_bw @ twist_base[:3]
+                w_world = R_bw @ twist_base[3:6]
+                ee_vel = np.concatenate([v_world, w_world], axis=0).astype(np.float64)
+            elif hasattr(self, "_prev_ee_pos") and hasattr(self, "_prev_ee_time"):
+                dt = max(self.dt, 1e-6)
+                v_world = (ee_pos - self._prev_ee_pos) / dt
+                ee_vel = np.concatenate([v_world, np.zeros(3)], axis=0).astype(np.float64)
+
+            self._prev_ee_pos = ee_pos.copy()
+            self._prev_ee_time = getattr(self, "_prev_ee_time", 0.0) + self.dt
+
+            return ee_pose, ee_vel
+        except Exception:
+            return None, None
 
     def pub_agent_pos(self):
         if self.enable_ros:

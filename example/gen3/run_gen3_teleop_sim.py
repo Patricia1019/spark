@@ -1,9 +1,22 @@
 from spark_pipeline import TeleopPipeline as Pipeline
 from spark_pipeline import Gen32fTeleopPipelineConfig as PipelineConfig
 
+USE_ROS = True
+
 def config_task_module(cfg: PipelineConfig, **kwargs):
     """Configure task-related settings."""
-    cfg.env.task.enable_ros = False # if ROS is needed for receiving task info
+    cfg.env.task.enable_ros = USE_ROS # enable only when an external ROS teleop source is available
+    cfg.env.task.ros_params = dict(
+        robot_command_topic = "/gen3_2f/robot_command",
+        robot_state_topic   = "/gen3_2f/robot_state",
+        robot_joint_vel_topic = "/gen3_2f/robot_joint_velocity",
+        robot_ee_pose_topic = "/gen3_2f/robot_ee_pose",
+        robot_ee_vel_topic = "/gen3_2f/robot_ee_velocity",
+        robot_teleop_topic  = "/gen3_2f/robot_target",
+        obstacle_topic      = "/gen3_2f/human_state",
+        cart_traj_topic     = "/gen3_2f/cartesian_trajectory",
+        agent_pos_topic     = "/gen3_2f/agent_position",
+    )
     cfg.env.task.mode = "Velocity"
     cfg.env.task.num_obstacle_task = 0
     if "Single" not in cfg.robot.cfg.class_name:
@@ -15,7 +28,7 @@ def config_task_module(cfg: PipelineConfig, **kwargs):
 def config_agent_module(cfg: PipelineConfig, **kwargs):
     """Configure agent-related settings."""
     cfg.env.agent.class_name = kwargs.get("agent_cfg")
-    cfg.env.agent.obstacle_debug["manual_movement_step_size"] = 0.02 # Tune step size for keyboard controlled obstacles
+    cfg.env.agent.obstacle_debug["manual_movement_step_size"] = 0.2 # Tune step size for keyboard controlled obstacles
     cfg.env.agent.obstacle_debug["num_obstacle"] = 1
     cfg.env.agent.use_sim_dynamics = False
     cfg.env.agent.enable_viewer = True
@@ -168,4 +181,5 @@ if __name__ == "__main__":
     run(robot_cfg = "Gen3SingleDynamic1CollisionConfig",
         agent_cfg = "Gen3MujocoFixedBaseAgent",
         safe_algo = "rssa",
-        safety_index = "si1")
+        safety_index = "si1"
+        )
