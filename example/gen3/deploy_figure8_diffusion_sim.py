@@ -618,6 +618,19 @@ def main():
         # IMPORTANT FIX:
         # clip wrt current measured pose, not prev command
         cmd_xyz = limit_position_step(current_obs, raw_target_xyz, args.max_pos_step)
+        
+        t_now = step / args.hz
+        nom_xyz = figure8_position(t=t_now, cond=cond_raw, phase=args.phase)
+
+        print(
+            f"step={step:4d} "
+            f"obs={current_obs} "
+            f"pred={raw_target_xyz} "
+            f"nom={nom_xyz} "
+            f"|pred-nom|={np.linalg.norm(raw_target_xyz - nom_xyz):.4f} "
+            f"|obs-nom|={np.linalg.norm(current_obs - nom_xyz):.4f}"
+        )
+
 
         publish_target(target_pub, cmd_xyz)
 

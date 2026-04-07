@@ -79,7 +79,7 @@ class Gen3SingleKinematics(RobotKinematics):
             self.var_q,
             self.reduced_fixed_base_model.upperPositionLimit)
         )
-        self.opti.minimize(10 * self.translational_cost + 1*self.rotation_cost + 0.01 * self.regularization_cost + 0.01 * self.smooth_cost)
+        self.opti.minimize(100 * self.translational_cost + 1*self.rotation_cost + 0.01 * self.regularization_cost + 0.01 * self.smooth_cost)
 
         ##### IPOPT #####
         opts = {

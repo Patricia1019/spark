@@ -18,7 +18,8 @@ def config_task_module(cfg: PipelineConfig, **kwargs):
         agent_pos_topic     = "/gen3_2f/agent_position",
     )
     cfg.env.task.mode = "Velocity"
-    cfg.env.task.num_obstacle_task = 0
+    # Must be >=1 to consume obstacle data from obstacle_topic.
+    cfg.env.task.num_obstacle_task = 1
     if "Single" not in cfg.robot.cfg.class_name:
         cfg.env.task.use_dual_arm = True
         cfg.env.task.goal_left_init = [0.4, 0.3, 0.5]
@@ -29,7 +30,8 @@ def config_agent_module(cfg: PipelineConfig, **kwargs):
     """Configure agent-related settings."""
     cfg.env.agent.class_name = kwargs.get("agent_cfg")
     cfg.env.agent.obstacle_debug["manual_movement_step_size"] = 0.2 # Tune step size for keyboard controlled obstacles
-    cfg.env.agent.obstacle_debug["num_obstacle"] = 1
+    # Disable manual/debug obstacle source so ROS obstacle topic is the single source of truth.
+    cfg.env.agent.obstacle_debug["num_obstacle"] = 0
     cfg.env.agent.use_sim_dynamics = False
     cfg.env.agent.enable_viewer = True
     return cfg
