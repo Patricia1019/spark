@@ -1,0 +1,36 @@
+FROM osrf/ros:noetic-desktop-full
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-noetic-moveit \
+    ros-noetic-moveit-commander \
+    python3-pip \
+    python3-catkin-tools \
+    python3-rosdep \
+    python3-rospkg \
+    python3-catkin-pkg \
+    git \
+    libgl1-mesa-glx \
+    libglfw3 \
+    libglew2.1 \
+    libosmesa6 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python deps needed by Spark teleop stack.
+RUN python3 -m pip install --no-cache-dir --upgrade pip && \
+    python3 -m pip install --no-cache-dir \
+    numpy scipy matplotlib pyyaml osqp mujoco opencv-python casadi pin==2.6.21
+
+WORKDIR /workspace/CleanDiffuser/spark
+
+# Copy workspace. Spark modules are imported via PYTHONPATH in run_all.sh,
+# so we avoid editable installs that enforce Python>=3.10.
+COPY CleanDiffuser/spark /workspace/CleanDiffuser/spark
+
+COPY CleanDiffuser/spark/docker/run_all.sh /usr/local/bin/run_all.sh
+RUN chmod +x /usr/local/bin/run_all.sh
+
+ENV SPARK_ENABLE_VIEWER=0
+
+ENTRYPOINT ["/usr/local/bin/run_all.sh"]

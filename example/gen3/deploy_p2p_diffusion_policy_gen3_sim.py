@@ -184,6 +184,28 @@ def denormalize_act(x, norm):
     return x * norm["act_std"] + norm["act_mean"]
 
 
+def build_obs_token(curr_xyz, goal_xyz, obstacle_xyz, raw_obs_dim):
+    if int(raw_obs_dim) == 4:
+        # XY-only observation token: [goal_delta_xy, obstacle_delta_xy].
+        return np.concatenate([goal_xyz[:2] - curr_xyz[:2], obstacle_xyz[:2] - curr_xyz[:2]], axis=0).astype(np.float32)
+    if int(raw_obs_dim) == 6:
+        return np.concatenate([goal_xyz - curr_xyz, obstacle_xyz - curr_xyz], axis=0).astype(np.float32)
+    raise ValueError(f"Unsupported raw_obs_dim={raw_obs_dim}. Expected 4 (xy) or 6 (xyz).")
+
+
+def compose_target_xyz(curr_xyz, act, commanded_z):
+    target_xyz = curr_xyz.copy()
+    if int(act.shape[0]) == 2:
+        target_xyz[:2] = curr_xyz[:2] + act
+        target_xyz[2] = float(commanded_z)
+        return target_xyz
+    if int(act.shape[0]) == 3:
+        target_xyz = curr_xyz + act
+        target_xyz[2] = float(commanded_z)
+        return target_xyz
+    raise ValueError(f"Unsupported action dim={act.shape[0]}. Expected 2 or 3.")
+
+
 def build_model(obs_dim, act_dim, cond_dim, horizon, model_dim, dim_mult, diffusion_steps, ema_rate, device, predict_noise):
     traj_dim = obs_dim + act_dim + cond_dim
 
@@ -341,11 +363,11 @@ def main():
     parser.add_argument("--horizon", type=int, default=32)
     parser.add_argument("--model_dim", type=int, default=64)
     parser.add_argument("--dim_mult", type=int, nargs="+", default=[1, 2, 2])
-    parser.add_argument("--diffusion_steps", type=int, default=20)
+    parser.add_argument("--diffusion_steps", type=int, default=50)
     parser.add_argument("--ema_rate", type=float, default=0.995)
     parser.add_argument("--predict_noise", action="store_true")
 
-    parser.add_argument("--sample_steps", type=int, default=10)
+    parser.add_argument("--sample_steps", type=int, default=40)
     parser.add_argument("--use_ema", action="store_true")
     parser.add_argument("--num_action_samples", type=int, default=1)
     parser.add_argument("--temperature", type=float, default=1.0)
@@ -362,6 +384,7 @@ def main():
     parser.add_argument("--goal_x", type=float, required=True)
     parser.add_argument("--goal_y", type=float, required=True)
     parser.add_argument("--goal_z", type=float, required=True)
+    parser.add_argument("--command_z", type=float, default=None, help="Manual Z to command during rollout. If unset, uses start_z if provided else current EE z.")
 
     # Point A of the trajectory. If not provided, falls back to current EE pose.
     parser.add_argument("--start_x", type=float, default=None)
@@ -427,8 +450,12 @@ def main():
     normalizer = load_normalizer(args.normalizer)
     history_window = int(normalizer["history_window"])
     raw_obs_dim = int(normalizer.get("raw_obs_dim", 6))
+    obs_dim_from_norm = int(normalizer["obs_mean"].shape[0])
     obs_dim = history_window * raw_obs_dim
-    act_dim = 3
+    if obs_dim != obs_dim_from_norm:
+        # Trust persisted normalizer tensor shape if they disagree.
+        obs_dim = obs_dim_from_norm
+    act_dim = int(normalizer["act_mean"].shape[0])
     cond_dim = int(normalizer["cond_mean"].shape[0])
 
     agent = build_model(
@@ -495,7 +522,17 @@ def main():
             float(start_xyz[1]),
             float(start_xyz[2]),
         )
-    obs0 = np.concatenate([goal_xyz - curr, obstacle_xyz - curr], axis=0).astype(np.float32)
+    command_z = float(args.command_z) if args.command_z is not None else float(start_xyz[2])
+    if args.command_z is None:
+        rospy.logwarn("--command_z not provided; using start_z/current z = %.3f", command_z)
+    else:
+        rospy.loginfo("Using manual commanded z = %.3f", command_z)
+
+    # Keep commanded targets on a fixed rollout plane.
+    start_xyz[2] = command_z
+    goal_xyz[2] = command_z
+
+    obs0 = build_obs_token(curr, goal_xyz, obstacle_xyz, raw_obs_dim)
     history = [obs0.copy() for _ in range(history_window)]
 
     cond = np.zeros((cond_dim,), dtype=np.float32)
@@ -558,7 +595,7 @@ def main():
         publish_obstacle(obstacle_pub, obstacle_xyz, args.obstacle_radius)
         rate.sleep()
 
-    obs0 = np.concatenate([goal_xyz - curr, obstacle_xyz - curr], axis=0).astype(np.float32)
+    obs0 = build_obs_token(curr, goal_xyz, obstacle_xyz, raw_obs_dim)
     history = [obs0.copy() for _ in range(history_window)]
 
     if args.step_settle_mode:
@@ -575,7 +612,7 @@ def main():
             if ee_msg is not None:
                 curr = parse_ee_position(ee_msg)
 
-            curr_obs = np.concatenate([goal_xyz - curr, obstacle_xyz - curr], axis=0).astype(np.float32)
+            curr_obs = build_obs_token(curr, goal_xyz, obstacle_xyz, raw_obs_dim)
             history = [curr_obs] + history[:-1]
 
             if np.linalg.norm(curr - goal_xyz) <= args.goal_tol:
@@ -607,7 +644,7 @@ def main():
                 if n > args.max_action_norm:
                     act = act * (args.max_action_norm / (n + 1e-8))
 
-            target_xyz = curr + act
+            target_xyz = compose_target_xyz(curr, act, command_z)
             settle_t0 = time.perf_counter()
             curr_after, settled = wait_until_step_reached(
                 target_pub=target_pub,
@@ -714,7 +751,7 @@ def main():
             if ee_msg is not None:
                 curr = parse_ee_position(ee_msg)
 
-            curr_obs = np.concatenate([goal_xyz - curr, obstacle_xyz - curr], axis=0).astype(np.float32)
+            curr_obs = build_obs_token(curr, goal_xyz, obstacle_xyz, raw_obs_dim)
             history = [curr_obs] + history[:-1]
 
             if np.linalg.norm(curr - goal_xyz) <= args.goal_tol:
@@ -761,7 +798,7 @@ def main():
                     if n > args.max_action_norm:
                         act = act * (args.max_action_norm / (n + 1e-8))
 
-                target_xyz = curr + act
+                target_xyz = compose_target_xyz(curr, act, command_z)
                 publish_target(target_pub, target_xyz)
                 if args.live_plot and args.live_plotter is not None:
                     args.live_plotter.update(curr, target_xyz, goal_xyz, obstacle_xyz, args.obstacle_radius)

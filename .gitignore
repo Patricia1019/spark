@@ -7,3 +7,4 @@ data/
 **/*_log/
 **/dev
 publication/
+example/gen3/plan_moveit_joint_traj_to_spark.py

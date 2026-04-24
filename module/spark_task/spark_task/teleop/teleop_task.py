@@ -106,6 +106,7 @@ class TeleopTask(BaseTask):
         self.cart_traj = kwargs.get("cart_traj", [])  # Cartesian trajectory from teleop device
         self.traj_idx = 0
         self.robot_goal_right_frame = None
+        self.robot_joint_goal_callback = None
         # ------------------------------------ ROS ----------------------------------- #
         self.enable_ros = kwargs.get("enable_ros", False) # Enable ROS integration
         if self.enable_ros:
@@ -155,6 +156,10 @@ class TeleopTask(BaseTask):
         # subscriber
         self.robot_teleop_sub = self.rospy.Subscriber(self.ros_args["robot_teleop_topic"], Float64MultiArray, self._teleop_goal_callback)
         self.obstacle_sub = self.rospy.Subscriber(self.ros_args["obstacle_topic"], Float64MultiArray, self._obstacle_state_callback)
+        if "robot_joint_target_topic" in self.ros_args:
+            self.robot_joint_target_sub = self.rospy.Subscriber(
+                self.ros_args["robot_joint_target_topic"], Float64MultiArray, self._joint_goal_callback
+            )
         # launch ros node
         self.rospy.init_node(self.task_name, anonymous=True)
         return
@@ -368,6 +373,7 @@ class TeleopTask(BaseTask):
         self.info["robot_state"]["dof_pos_cmd"]     = feedback["dof_pos_cmd"]
         self.info["robot_state"]["dof_pos_fbk"]     = feedback["dof_pos_fbk"]
         self.info["robot_state"]["dof_vel_cmd"]     = feedback["dof_vel_cmd"]
+        self.info["joint_goal"] = self.robot_joint_goal_callback
         return self.info
     
     # ---------------------------------- ROS helpers --------------------------------- #
@@ -397,6 +403,13 @@ class TeleopTask(BaseTask):
         for i in range(self.num_obstacle_task):
             self.obstacle_task[i].frame_callback = self.info["robot_base_frame"] @ pos_quat_to_transformation(np.array(data.data[i*7+1: i*7 + 4]), 
                                                                         np.array([0.0, 0.0, 0.0, 1.0])) 
+
+    def _joint_goal_callback(self, data):
+        flat = np.asarray(data.data, dtype=np.float64)
+        if flat.size == 0:
+            self.robot_joint_goal_callback = None
+            return
+        self.robot_joint_goal_callback = flat.copy()
             
     def _cart_traj_callback(self, msg):
         # msg.data is array.array('d')

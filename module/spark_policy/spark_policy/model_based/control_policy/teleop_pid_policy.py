@@ -51,11 +51,17 @@ class TeleopPIDPolicy(BasePolicy):
         robot_base_frame = agent_feedback["robot_base_frame"]
         goal_teleop = task_info["goal_teleop"]
         try:
-            if "left" not in goal_teleop:
+            joint_goal = task_info.get("joint_goal", None)
+            if joint_goal is not None and len(joint_goal) >= len(dof_pos_fbk):
+                dof_pos_target = np.asarray(joint_goal[:len(dof_pos_fbk)], dtype=np.float64)
+                info["joint_goal_active"] = True
+            elif "left" not in goal_teleop:
                 dof_pos_target, _ = self.robot_kinematics.inverse_kinematics([np.linalg.inv(robot_base_frame) @ goal_teleop["right"][0]], dof_pos_fbk)
+                info["joint_goal_active"] = False
             else:
                 dof_pos_target, _ = self.robot_kinematics.inverse_kinematics([np.linalg.inv(robot_base_frame) @ goal_teleop["right"][0], 
                                                                             np.linalg.inv(robot_base_frame) @ goal_teleop["left"][0]], dof_pos_fbk)
+                info["joint_goal_active"] = False
             if "Dynamic1" in self.robot_cfg.__class__.__name__:
                 dof_vel_target = np.zeros_like(dof_vel_fbk)
                 dof_pos_current = dof_pos_fbk
@@ -75,6 +81,7 @@ class TeleopPIDPolicy(BasePolicy):
         
             control = np.zeros_like(dof_pos_fbk)
             info["ik_success"] = False
+            info["joint_goal_active"] = False
             # raise e
             control = np.zeros_like(dof_pos_fbk)
         

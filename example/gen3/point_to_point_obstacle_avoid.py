@@ -105,7 +105,10 @@ def build_bezier_path(a_xyz, b_xyz, obstacle_xyz, obstacle_radius, margin, side,
     c4 = b - d * h
     seg2 = bezier_cubic(detour, c3, c4, b, n2)
 
-    return np.concatenate([seg1[:-1], seg2], axis=0).astype(np.float32)
+    path = np.concatenate([seg1[:-1], seg2], axis=0).astype(np.float32)
+    path[0] = a
+    path[-1] = b
+    return path
 
 
 def build_polynomial_path(
@@ -118,7 +121,6 @@ def build_polynomial_path(
     n_points,
     influence_width,
     max_amp_scale,
-    upper_lift,
 ):
     a = a_xyz.astype(np.float32)
     b = b_xyz.astype(np.float32)
@@ -151,12 +153,13 @@ def build_polynomial_path(
         p = base.copy()
         if avoid_mode in ["left", "right"]:
             p[:, :2] += (amp * bump)[:, None] * nxy[None, :]
-        elif avoid_mode == "upper":
-            p[:, 2] += max(float(upper_lift), amp) * bump
         else:
             raise ValueError(f"Unknown avoid_mode: {avoid_mode}")
 
         best_path = p.astype(np.float32)
+        # Keep endpoints anchored to scene start/goal.
+        best_path[0] = a
+        best_path[-1] = b
         if min_clearance_3d(best_path, obs, obstacle_radius) >= target_clearance:
             break
         amp = min(max_amp, amp * 1.25)
@@ -164,8 +167,12 @@ def build_polynomial_path(
     return best_path
 
 
+def endpoint_error_xy(path_xyz, target_xyz):
+    return float(np.linalg.norm(path_xyz[-1, :2] - target_xyz[:2]))
+
+
 def build_path_for_profile(profile_name, a_xyz, b_xyz, obstacle_xyz, args, settings):
-    n_points = max(30, int(settings["path_seconds"] * args.rate))
+    n_points = max(30, int(args.fixed_traj_len))
 
     if profile_name == "poly_left":
         return build_polynomial_path(
@@ -175,7 +182,6 @@ def build_path_for_profile(profile_name, a_xyz, b_xyz, obstacle_xyz, args, setti
             n_points=n_points,
             influence_width=settings["poly_influence_width"],
             max_amp_scale=settings["poly_max_amp_scale"],
-            upper_lift=settings["upper_lift"],
         )
 
     if profile_name == "poly_right":
@@ -186,18 +192,6 @@ def build_path_for_profile(profile_name, a_xyz, b_xyz, obstacle_xyz, args, setti
             n_points=n_points,
             influence_width=settings["poly_influence_width"],
             max_amp_scale=settings["poly_max_amp_scale"],
-            upper_lift=settings["upper_lift"],
-        )
-
-    if profile_name == "poly_upper":
-        return build_polynomial_path(
-            a_xyz, b_xyz, obstacle_xyz,
-            args.obstacle_radius, args.margin,
-            avoid_mode="upper",
-            n_points=n_points,
-            influence_width=settings["poly_influence_width"],
-            max_amp_scale=settings["poly_max_amp_scale"],
-            upper_lift=settings["upper_lift"],
         )
 
     if profile_name == "bezier_left":
@@ -223,10 +217,8 @@ def build_path_for_profile(profile_name, a_xyz, b_xyz, obstacle_xyz, args, setti
 
 def sample_trajectory_settings(rng, args):
     return {
-        "path_seconds": float(rng.uniform(args.path_seconds_min, args.path_seconds_max)),
         "poly_influence_width": float(rng.uniform(args.poly_influence_width_min, args.poly_influence_width_max)),
         "poly_max_amp_scale": float(rng.uniform(args.poly_max_amp_scale_min, args.poly_max_amp_scale_max)),
-        "upper_lift": float(rng.uniform(args.upper_lift_min, args.upper_lift_max)),
         "tangent_gain": float(rng.uniform(args.tangent_gain_min, args.tangent_gain_max)),
     }
 
@@ -234,14 +226,14 @@ def sample_trajectory_settings(rng, args):
 def sample_start_end(rng, args):
     for _ in range(300):
         a = np.array([
-            rng.uniform(args.ax_min, args.ax_max),
-            rng.uniform(args.ay_min, args.ay_max),
-            rng.uniform(args.az_min, args.az_max),
+            rng.uniform(args.xy_x_min, args.xy_x_max),
+            rng.uniform(args.xy_y_min, args.xy_y_max),
+            args.plane_z,
         ], dtype=np.float32)
         b = np.array([
-            rng.uniform(args.bx_min, args.bx_max),
-            rng.uniform(args.by_min, args.by_max),
-            rng.uniform(args.bz_min, args.bz_max),
+            rng.uniform(args.xy_x_min, args.xy_x_max),
+            rng.uniform(args.xy_y_min, args.xy_y_max),
+            args.plane_z,
         ], dtype=np.float32)
 
         if np.linalg.norm(b - a) < args.min_start_end_distance:
@@ -254,9 +246,9 @@ def sample_start_end(rng, args):
 def sample_obstacle_xyz(rng, args, a_xyz, b_xyz):
     for _ in range(500):
         o = np.array([
-            rng.uniform(args.ox_min, args.ox_max),
-            rng.uniform(args.oy_min, args.oy_max),
-            rng.uniform(args.oz_min, args.oz_max),
+            rng.uniform(args.obs_x_min, args.obs_x_max),
+            rng.uniform(args.obs_y_min, args.obs_y_max),
+            args.plane_z,
         ], dtype=np.float32)
 
         if np.linalg.norm(o - a_xyz) < args.obstacle_endpoint_clearance:
@@ -274,6 +266,28 @@ def sample_obstacle_xyz(rng, args, a_xyz, b_xyz):
         return o
 
     raise RuntimeError("Could not sample valid obstacle for this scene. Relax constraints/ranges.")
+
+
+def _in_xy_bounds(pt_xyz, x_min, x_max, y_min, y_max, eps=1e-6):
+    x = float(pt_xyz[0])
+    y = float(pt_xyz[1])
+    return (x_min - eps) <= x <= (x_max + eps) and (y_min - eps) <= y <= (y_max + eps)
+
+
+def validate_scene_bounds(a_xyz, b_xyz, o_xyz, args):
+    if not _in_xy_bounds(a_xyz, args.xy_x_min, args.xy_x_max, args.xy_y_min, args.xy_y_max):
+        raise ValueError(f"Start point out of bounds: {a_xyz.tolist()}")
+    if not _in_xy_bounds(b_xyz, args.xy_x_min, args.xy_x_max, args.xy_y_min, args.xy_y_max):
+        raise ValueError(f"Target point out of bounds: {b_xyz.tolist()}")
+    if not _in_xy_bounds(o_xyz, args.obs_x_min, args.obs_x_max, args.obs_y_min, args.obs_y_max):
+        raise ValueError(f"Obstacle point out of bounds: {o_xyz.tolist()}")
+
+    if abs(float(a_xyz[2]) - float(args.plane_z)) > 1e-6:
+        raise ValueError(f"Start z is not fixed plane_z: z={float(a_xyz[2])}, plane_z={args.plane_z}")
+    if abs(float(b_xyz[2]) - float(args.plane_z)) > 1e-6:
+        raise ValueError(f"Target z is not fixed plane_z: z={float(b_xyz[2])}, plane_z={args.plane_z}")
+    if abs(float(o_xyz[2]) - float(args.plane_z)) > 1e-6:
+        raise ValueError(f"Obstacle z is not fixed plane_z: z={float(o_xyz[2])}, plane_z={args.plane_z}")
 
 
 def path_to_transitions(path_xyz, obstacle_xyz, obstacle_radius):
@@ -445,7 +459,7 @@ def main(args):
     rng = np.random.default_rng(args.seed)
     live_viz = init_live_viewer(args.live_viz)
 
-    profiles = ["poly_left", "poly_right", "poly_upper", "bezier_left", "bezier_right"]
+    profiles = ["poly_left", "poly_right", "bezier_left", "bezier_right"]
     profile_to_id = {name: i for i, name in enumerate(profiles)}
 
     buf = {
@@ -471,6 +485,7 @@ def main(args):
     for scene_id in range(int(args.num_scenes)):
         a, b = sample_start_end(rng, args)
         o = sample_obstacle_xyz(rng, args, a, b)
+        validate_scene_bounds(a, b, o, args)
 
         live_view_scene_start(live_viz, scene_id, a, b, o, args.obstacle_radius)
 
@@ -485,6 +500,8 @@ def main(args):
 
             path = build_path_for_profile(profile, a, b, o, args, settings)
             if min_clearance_3d(path, o, args.obstacle_radius) < args.min_clearance_accept:
+                continue
+            if endpoint_error_xy(path, b) > float(args.final_point_tol):
                 continue
 
             live_view_add_path(live_viz, path[:, :2], args.live_pause)
@@ -568,30 +585,19 @@ if __name__ == "__main__":
     p.add_argument("--min_samples_per_scene", type=int, default=20)
     p.add_argument("--max_samples_per_scene", type=int, default=40)
 
-    # Start point ranges.
-    p.add_argument("--ax_min", type=float, default=0.25)
-    p.add_argument("--ax_max", type=float, default=0.38)
-    p.add_argument("--ay_min", type=float, default=0.18)
-    p.add_argument("--ay_max", type=float, default=0.34)
-    p.add_argument("--az_min", type=float, default=0.48)
-    p.add_argument("--az_max", type=float, default=0.54)
-
-    # End point ranges.
-    p.add_argument("--bx_min", type=float, default=0.54)
-    p.add_argument("--bx_max", type=float, default=0.68)
-    p.add_argument("--by_min", type=float, default=-0.34)
-    p.add_argument("--by_max", type=float, default=-0.16)
-    p.add_argument("--bz_min", type=float, default=0.48)
-    p.add_argument("--bz_max", type=float, default=0.54)
+    # Flat 2D sampling region for both start and target with fixed z.
+    p.add_argument("--xy_x_min", type=float, default=0.2)
+    p.add_argument("--xy_x_max", type=float, default=0.8)
+    p.add_argument("--xy_y_min", type=float, default=-0.6)
+    p.add_argument("--xy_y_max", type=float, default=0.6)
+    p.add_argument("--plane_z", type=float, default=0.52)
     p.add_argument("--min_start_end_distance", type=float, default=0.35)
 
-    # Obstacle ranges.
-    p.add_argument("--ox_min", type=float, default=0.38)
-    p.add_argument("--ox_max", type=float, default=0.58)
-    p.add_argument("--oy_min", type=float, default=-0.20)
-    p.add_argument("--oy_max", type=float, default=0.20)
-    p.add_argument("--oz_min", type=float, default=0.48)
-    p.add_argument("--oz_max", type=float, default=0.56)
+    # Obstacle sampling region (kept configurable for diversity).
+    p.add_argument("--obs_x_min", type=float, default=0.2)
+    p.add_argument("--obs_x_max", type=float, default=0.8)
+    p.add_argument("--obs_y_min", type=float, default=-0.6)
+    p.add_argument("--obs_y_max", type=float, default=0.6)
     p.add_argument("--obstacle_radius", type=float, default=0.06)
     p.add_argument("--obstacle_endpoint_clearance", type=float, default=0.10)
 
@@ -600,17 +606,15 @@ if __name__ == "__main__":
 
     # Trajectory shaping settings.
     p.add_argument("--rate", type=float, default=60.0)
+    p.add_argument("--fixed_traj_len", type=int, default=240)
     p.add_argument("--margin", type=float, default=0.06)
     p.add_argument("--min_clearance_accept", type=float, default=0.01)
+    p.add_argument("--final_point_tol", type=float, default=0.02)
 
-    p.add_argument("--path_seconds_min", type=float, default=3.2)
-    p.add_argument("--path_seconds_max", type=float, default=5.2)
     p.add_argument("--poly_influence_width_min", type=float, default=0.20)
     p.add_argument("--poly_influence_width_max", type=float, default=0.45)
     p.add_argument("--poly_max_amp_scale_min", type=float, default=2.0)
     p.add_argument("--poly_max_amp_scale_max", type=float, default=4.5)
-    p.add_argument("--upper_lift_min", type=float, default=0.06)
-    p.add_argument("--upper_lift_max", type=float, default=0.16)
     p.add_argument("--tangent_gain_min", type=float, default=0.15)
     p.add_argument("--tangent_gain_max", type=float, default=0.40)
 
