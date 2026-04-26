@@ -73,6 +73,10 @@ def min_clearance_3d(path_xyz, obstacle_xyz, obstacle_radius):
     return float(d.min() - obstacle_radius)
 
 
+def final_goal_error(path_xyz, goal_xyz):
+    return float(np.linalg.norm(path_xyz[-1] - goal_xyz))
+
+
 def build_bezier_path(a_xyz, b_xyz, obstacle_xyz, obstacle_radius, margin, side, n_points, tangent_gain):
     a = a_xyz.astype(np.float32)
     b = b_xyz.astype(np.float32)
@@ -501,7 +505,7 @@ def main(args):
             path = build_path_for_profile(profile, a, b, o, args, settings)
             if min_clearance_3d(path, o, args.obstacle_radius) < args.min_clearance_accept:
                 continue
-            if endpoint_error_xy(path, b) > float(args.final_point_tol):
+            if final_goal_error(path, b) > float(args.goal_tol):
                 continue
 
             live_view_add_path(live_viz, path[:, :2], args.live_pause)
@@ -585,21 +589,32 @@ if __name__ == "__main__":
     p.add_argument("--min_samples_per_scene", type=int, default=20)
     p.add_argument("--max_samples_per_scene", type=int, default=40)
 
-    # Flat 2D sampling region for both start and target with fixed z.
-    p.add_argument("--xy_x_min", type=float, default=0.2)
-    p.add_argument("--xy_x_max", type=float, default=0.8)
-    p.add_argument("--xy_y_min", type=float, default=-0.6)
-    p.add_argument("--xy_y_max", type=float, default=0.6)
-    p.add_argument("--plane_z", type=float, default=0.52)
+    # Start point ranges.
+    p.add_argument("--ax_min", type=float, default=0.15)
+    p.add_argument("--ax_max", type=float, default=0.20)
+    p.add_argument("--ay_min", type=float, default=0.00)
+    p.add_argument("--ay_max", type=float, default=0.30)
+    p.add_argument("--az_min", type=float, default=0.03)
+    p.add_argument("--az_max", type=float, default=0.07)
+
+    # End point ranges.
+    p.add_argument("--bx_min", type=float, default=0.50)
+    p.add_argument("--bx_max", type=float, default=0.58)
+    p.add_argument("--by_min", type=float, default=0.00)
+    p.add_argument("--by_max", type=float, default=0.30)
+    p.add_argument("--bz_min", type=float, default=0.03)
+    p.add_argument("--bz_max", type=float, default=0.07)
     p.add_argument("--min_start_end_distance", type=float, default=0.35)
 
-    # Obstacle sampling region (kept configurable for diversity).
-    p.add_argument("--obs_x_min", type=float, default=0.2)
-    p.add_argument("--obs_x_max", type=float, default=0.8)
-    p.add_argument("--obs_y_min", type=float, default=-0.6)
-    p.add_argument("--obs_y_max", type=float, default=0.6)
+    # Obstacle ranges.
+    p.add_argument("--ox_min", type=float, default=0.25)
+    p.add_argument("--ox_max", type=float, default=0.58)
+    p.add_argument("--oy_min", type=float, default=0.00)
+    p.add_argument("--oy_max", type=float, default=0.30)
+    p.add_argument("--oz_min", type=float, default=0.03)
+    p.add_argument("--oz_max", type=float, default=0.07)
     p.add_argument("--obstacle_radius", type=float, default=0.06)
-    p.add_argument("--obstacle_endpoint_clearance", type=float, default=0.10)
+    p.add_argument("--obstacle_endpoint_clearance", type=float, default=0.08)
 
     # Require obstacle overlap with shortest path A->B.
     p.add_argument("--path_overlap_tolerance", type=float, default=0.0)
@@ -609,7 +624,7 @@ if __name__ == "__main__":
     p.add_argument("--fixed_traj_len", type=int, default=240)
     p.add_argument("--margin", type=float, default=0.06)
     p.add_argument("--min_clearance_accept", type=float, default=0.01)
-    p.add_argument("--final_point_tol", type=float, default=0.02)
+    p.add_argument("--goal_tol", type=float, default=0.01)
 
     p.add_argument("--poly_influence_width_min", type=float, default=0.20)
     p.add_argument("--poly_influence_width_max", type=float, default=0.45)
