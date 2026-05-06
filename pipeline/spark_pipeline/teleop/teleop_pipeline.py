@@ -15,7 +15,23 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
         super().__init__(cfg)
         
         self.logger = None
+        self.stop_requested = False
+        self.resources_closed = False
         self.initialize_log_buffer()
+
+    def request_stop(self):
+        self.stop_requested = True
+
+    def close_resources(self):
+        if self.resources_closed:
+            return
+        self.resources_closed = True
+        self.save_results()
+        self.env.agent.close_viewer()
+        if self.cfg.enable_plotter:
+            print("Terminating plotter process")
+            self.plotter_process.terminate()
+            self.plotter_process.wait()
 
     def post_physics_step(self, agent_feedback, task_info, action_info):
         
@@ -33,50 +49,52 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
         self.log(agent_feedback, task_info, action_info)
     
     def run(self, save_path = None):
-        
         self.setup_logging(save_path)
-        
-        # reset environment
-        agent_feedback, task_info = self.env.reset()
-        # initial action
-        u_safe, action_info = self.algo.act(agent_feedback, task_info)
-        
-        self.loop_time = self.cfg.env.agent.dt
-        while self.pipeline_step < self.max_num_steps or self.max_num_steps < 0:
-            
-            start_t = time.time()
-            # environment step
-            # s_next = env(s, a)
-            agent_feedback, task_info = self.env.step(u_safe, action_info)
-            
-            # next action
-            # a_next = algo(s_next)
+        interrupted = False
+
+        try:
+            # reset environment
+            agent_feedback, task_info = self.env.reset()
+            # initial action
             u_safe, action_info = self.algo.act(agent_feedback, task_info)
             
-            self.loop_time = time.time() - start_t
-            
-            # post physics step (e.g., rendering, status publishing)
-            
-            self.post_physics_step(agent_feedback, task_info, action_info)
-            
-            self.pipeline_step += 1
-            
-            # print(f"Time taken for one step: {end_time - start_t}")
-            step_t = time.time() - start_t
-            if  step_t < self.cfg.env.agent.dt * self.cfg.env.agent.control_decimation:
-                time.sleep(self.cfg.env.agent.dt * self.cfg.env.agent.control_decimation - step_t)
-            
-            # print(f"Step: {self.pipeline_step} Frequencies: {1.0 / (time.time() - start_t): .3f} Hz")
-        
-        # end of pipeline
-        print("Pipeline done")
-        self.save_results()
-        self.env.agent.close_viewer()
-        if self.cfg.enable_plotter:
-            print("Terminating plotter process")
-            self.plotter_process.terminate()
-            self.plotter_process.wait()
-        time.sleep(1)
+            self.loop_time = self.cfg.env.agent.dt
+            while not self.stop_requested and (self.pipeline_step < self.max_num_steps or self.max_num_steps < 0):
+                
+                start_t = time.time()
+                # environment step
+                # s_next = env(s, a)
+                agent_feedback, task_info = self.env.step(u_safe, action_info)
+                
+                # next action
+                # a_next = algo(s_next)
+                u_safe, action_info = self.algo.act(agent_feedback, task_info)
+                
+                self.loop_time = time.time() - start_t
+                
+                # post physics step (e.g., rendering, status publishing)
+                
+                self.post_physics_step(agent_feedback, task_info, action_info)
+                
+                self.pipeline_step += 1
+                
+                # print(f"Time taken for one step: {end_time - start_t}")
+                step_t = time.time() - start_t
+                if  step_t < self.cfg.env.agent.dt * self.cfg.env.agent.control_decimation:
+                    time.sleep(self.cfg.env.agent.dt * self.cfg.env.agent.control_decimation - step_t)
+                
+                # print(f"Step: {self.pipeline_step} Frequencies: {1.0 / (time.time() - start_t): .3f} Hz")
+        except KeyboardInterrupt:
+            interrupted = True
+            print("\nTeleop interrupted. Finalizing outputs...")
+        finally:
+            # end of pipeline
+            print("Pipeline done")
+            self.close_resources()
+            time.sleep(1)
+
+        if interrupted:
+            return
     
     def process_and_save_data(self):
         
@@ -215,7 +233,10 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
         self.data_buffer.add("actions", act)
     
     def render(self):
-        if self.cfg.env.agent.enable_viewer:
+        if self.cfg.env.agent.enable_viewer or getattr(self.cfg.env.agent, "save_video", False):
+            if hasattr(self.env.agent, "begin_render_scene"):
+                self.env.agent.begin_render_scene()
+
             render_value_based_debug_info(
                 render_sphere_fn    = self.env.agent.render_sphere,
                 render_line_fn      = self.env.agent.render_line_segment,
@@ -230,6 +251,7 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
                 dist_robot_to_env   = self.dist_robot_to_env,
                 robot_cfg           = self.robot_cfg,
                 enable_safe_zone_render    = self.cfg.enable_safe_zone_render,
+                render_robot_collision_volumes = not getattr(self.cfg.env.agent, "save_video", False),
             )
             
             # change debug obstacle color if in collision (agent will render them)
@@ -244,8 +266,10 @@ class TeleopPipeline(BasePipeline[TeleopPipelineConfig]):
                 else:
                     geom.color = VizColor.obstacle_debug
             
-            # call agent render
-            self.env.agent.render()
+            if hasattr(self.env.agent, "finish_render_scene"):
+                self.env.agent.finish_render_scene()
+            else:
+                self.env.agent.render()
         
     # ---------------------------------- helpers --------------------------------- #
     

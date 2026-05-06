@@ -161,7 +161,7 @@ class TeleopTask(BaseTask):
                 self.ros_args["robot_joint_target_topic"], Float64MultiArray, self._joint_goal_callback
             )
         # launch ros node
-        self.rospy.init_node(self.task_name, anonymous=True)
+        self.rospy.init_node(self.task_name, anonymous=True, disable_signals=True)
         return
 
     # def _init_ros(self):

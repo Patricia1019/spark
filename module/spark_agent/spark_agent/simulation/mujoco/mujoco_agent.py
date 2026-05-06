@@ -137,19 +137,33 @@ class MujocoAgent(SimulationAgent):
         
     # ---------------------------------- Render Helpers --------------------------------- #
 
-    def render(self):
-        """Renders the simulation environment, including obstacles and scene updates."""
-        
-        # Render the virtual obstacle for debugging
-        self._render_obstacle_debug()
+    def _renderer_rgba(self, color):
+        rgba = np.array(color, dtype=float).copy()
+        if getattr(self, "save_video", False):
+            rgba[3] = np.clip(rgba[3] * getattr(self, "video_alpha_scale", 1.0), 0.0, 1.0)
+        return rgba
 
+    def begin_render_scene(self):
         # If renderer is available, update the scene with current model data
         if self.renderer:
-            self.renderer.update_scene(self.data)
-        
+            scene_option = getattr(self, "opt", None)
+            if scene_option is not None:
+                self.renderer.update_scene(self.data, scene_option=scene_option)
+            else:
+                self.renderer.update_scene(self.data)
+
+    def finish_render_scene(self):
+        # Render the virtual obstacle for debugging after update_scene so it is not cleared.
+        self._render_obstacle_debug()
+
         # If viewer is available, synchronize the viewer with the current scene state
         if self.viewer:
             self.viewer.sync()
+
+    def render(self):
+        """Renders the simulation environment, including obstacles and scene updates."""
+        self.begin_render_scene()
+        self.finish_render_scene()
 
     def render_sphere(self, pos, mat, size, color):
         """Render a radial area (sphere) in the environment."""
@@ -168,7 +182,7 @@ class MujocoAgent(SimulationAgent):
             size=size,
             pos=pos.flatten(),
             mat=np.eye(3).flatten(),
-            rgba=color,
+            rgba=self._renderer_rgba(color),
         )
         self.renderer._scene.ngeom += 1
         
@@ -201,7 +215,7 @@ class MujocoAgent(SimulationAgent):
             size=size / 2,  # Half the size for box rendering
             pos=pos.flatten(),
             mat=mat.flatten(),
-            rgba=color,
+            rgba=self._renderer_rgba(color),
         )
         self.renderer._scene.ngeom += 1
         
@@ -254,7 +268,7 @@ class MujocoAgent(SimulationAgent):
             size=[radius, length / 2, 0.0],  # Capsule size: [radius, half-length]
             pos=midpoint.flatten(),
             mat=rot_matrix.flatten(),
-            rgba=color,
+            rgba=self._renderer_rgba(color),
         )
         self.renderer._scene.ngeom += 1
 
@@ -354,7 +368,7 @@ class MujocoAgent(SimulationAgent):
             size=size,
             pos=start,
             mat=mat,
-            rgba=np.array(color),
+            rgba=self._renderer_rgba(color),
         )
         self.renderer._scene.ngeom += 1
 

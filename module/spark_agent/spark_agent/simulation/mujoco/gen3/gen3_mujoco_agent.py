@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation as R
 from spark_agent import SPARK_AGENT_ROOT
 from spark_robot import RobotConfig, SPARK_ROBOT_RESOURCE_DIR
 from spark_utils import Geometry, VizColor
+import atexit
 import cv2
 
 
@@ -49,9 +50,36 @@ class Gen3MujocoFixedBaseAgent(MujocoAgent):
         # Run forward simulation
         mujoco.mj_forward(self.model, self.data)
         
-        self.width, self.height = 640, 480
         self.enable_viewer = kwargs.get("enable_viewer", True)
         self.enable_camera = kwargs.get("enable_camera", False)
+        self.save_video = bool(kwargs.get("save_video", False))
+        self.width = max(int(kwargs.get("video_width", 1280)), 1)
+        self.height = max(int(kwargs.get("video_height", 720)), 1)
+        self.video_path = kwargs.get("video_path", "")
+        self.video_fps = float(kwargs.get("video_fps", 20.0))
+        self.video_stride = max(int(kwargs.get("video_stride", 5)), 1)
+        self.video_max_frames = max(int(kwargs.get("video_max_frames", 2000)), 1)
+        self.video_status_interval = max(int(kwargs.get("video_status_interval", 50)), 1)
+        self.video_alpha_scale = float(kwargs.get("video_alpha_scale", 0.35))
+        self.video_frame_count = 0
+        self.video_update_count = 0
+        self.video_writer = None
+        self.video_closed = False
+        self.video_max_reported = False
+        renderer_required = self.save_video or self.enable_viewer or self.enable_camera
+        if renderer_required:
+            self._configure_offscreen_buffer()
+
+        if self.save_video:
+            self.video_path = self._resolve_video_path(self.video_path)
+            atexit.register(self.close_video)
+            print(
+                "[Gen3MujocoFixedBaseAgent] Video recording enabled: "
+                f"path={os.path.abspath(self.video_path)}, fps={self.video_fps:.1f}, "
+                f"stride={self.video_stride}, max_frames={self.video_max_frames}, "
+                f"alpha_scale={self.video_alpha_scale:.2f}, resolution={self.width}x{self.height}"
+            )
+        self.depth_renderer = None
         if self.enable_viewer:
             self.viewer = mujoco.viewer.launch_passive(self.model, self.data, key_callback=self._key_callback)
             self.viewer_setup()
@@ -60,7 +88,10 @@ class Gen3MujocoFixedBaseAgent(MujocoAgent):
             self.depth_renderer.enable_depth_rendering()
         else:
             self.viewer = None
-            self.renderer = None
+            self.renderer = mujoco.Renderer(self.model, height=self.height, width=self.width) if renderer_required else None
+            if self.enable_camera:
+                self.depth_renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
+                self.depth_renderer.enable_depth_rendering()
 
         if self.enable_camera:
             self.cam_step = 0
@@ -90,6 +121,12 @@ class Gen3MujocoFixedBaseAgent(MujocoAgent):
         # Option settings
         self.opt = mujoco.MjvOption()
         mujoco.mjv_defaultOption(self.opt)
+        if self.save_video:
+            self.opt.geomgroup[:] = 0
+            self.opt.geomgroup[0] = 1
+            self.opt.geomgroup[1] = 1
+            self.opt.geomgroup[2] = 1
+            print("[Gen3MujocoFixedBaseAgent] MP4 renderer hides robot collision groups; visual groups 0, 1, 2 remain enabled.")
 
 
         # Time and control settings
@@ -149,13 +186,113 @@ class Gen3MujocoFixedBaseAgent(MujocoAgent):
     
     # ---------------------------------- Setup Helpers --------------------------------- #
 
+    def _configure_offscreen_buffer(self):
+        old_width = int(self.model.vis.global_.offwidth)
+        old_height = int(self.model.vis.global_.offheight)
+        self.model.vis.global_.offwidth = max(old_width, self.width)
+        self.model.vis.global_.offheight = max(old_height, self.height)
+        if self.model.vis.global_.offwidth != old_width or self.model.vis.global_.offheight != old_height:
+            print(
+                "[Gen3MujocoFixedBaseAgent] Increased MuJoCo offscreen framebuffer: "
+                f"{old_width}x{old_height} -> "
+                f"{self.model.vis.global_.offwidth}x{self.model.vis.global_.offheight}"
+            )
+
+    def _resolve_video_path(self, video_path):
+        if video_path == "":
+            os.makedirs("logs", exist_ok=True)
+            return os.path.join("logs", f"spark_gen3_sim_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+
+        if video_path.endswith(os.sep) or os.path.isdir(video_path):
+            os.makedirs(video_path, exist_ok=True)
+            return os.path.join(video_path, f"spark_gen3_sim_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+
+        root, ext = os.path.splitext(video_path)
+        if ext == "":
+            video_path = root + ".mp4"
+
+        video_dir = os.path.dirname(video_path)
+        if video_dir != "":
+            os.makedirs(video_dir, exist_ok=True)
+        return video_path
+
+    def _capture_video_frame(self):
+        if not self.save_video or self.video_closed or self.renderer is None:
+            return
+
+        self.video_update_count += 1
+        should_capture = self.video_frame_count == 0 or self.video_update_count % self.video_stride == 0
+        if not should_capture:
+            return
+        if self.video_frame_count >= self.video_max_frames:
+            if not self.video_max_reported:
+                self.video_max_reported = True
+                print(
+                    f"[Gen3MujocoFixedBaseAgent] Reached video_max_frames={self.video_max_frames}; "
+                    f"continuing simulation without recording more frames."
+                )
+            return
+
+        rgb = self.renderer.render()
+        if self.video_writer is None:
+            height, width = rgb.shape[:2]
+            self.video_writer = cv2.VideoWriter(
+                self.video_path,
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                self.video_fps,
+                (width, height),
+            )
+            if not self.video_writer.isOpened():
+                self.video_writer = None
+                raise RuntimeError(f"OpenCV VideoWriter failed to open {self.video_path}")
+            print(
+                "[Gen3MujocoFixedBaseAgent] Opened MP4 writer: "
+                f"{os.path.abspath(self.video_path)} ({width}x{height}, {self.video_fps:.1f} fps)"
+            )
+
+        bgr = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)
+        self.video_writer.write(bgr)
+        self.video_frame_count += 1
+        if self.video_frame_count == 1 or self.video_frame_count % self.video_status_interval == 0:
+            size = os.path.getsize(self.video_path) if os.path.exists(self.video_path) else 0
+            print(
+                "[Gen3MujocoFixedBaseAgent] Recording active: "
+                f"{self.video_frame_count} frames captured, current file size={size} bytes"
+            )
+
+    def close_video(self):
+        if self.video_closed:
+            return
+        self.video_closed = True
+        if self.video_writer is not None:
+            self.video_writer.release()
+            self.video_writer = None
+            size = os.path.getsize(self.video_path) if os.path.exists(self.video_path) else 0
+            print(
+                f"[Gen3MujocoFixedBaseAgent] Saved SPARK simulation video: "
+                f"{os.path.abspath(self.video_path)} ({self.video_frame_count} frames @ "
+                f"{self.video_fps:.1f} fps, {size} bytes)"
+            )
+        elif self.save_video and self.video_frame_count == 0:
+            print(
+                f"[Gen3MujocoFixedBaseAgent] Video recording was enabled, but no frames "
+                f"were captured for {self.video_path}."
+            )
+
     def close_viewer(self):
         """
         Closes the Mujoco viewer if it is open.
         """
+        self.close_video()
         if self.viewer:
             self.viewer.close()  # Close the viewer window
             self.viewer = None  # Set viewer to None
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None
+        if self.depth_renderer is not None:
+            self.depth_renderer.close()
+            self.depth_renderer = None
 
     def viewer_setup(self):
         """
@@ -325,6 +462,14 @@ class Gen3MujocoFixedBaseAgent(MujocoAgent):
 
         # Sleep for the timestep duration to simulate the time progression
         time.sleep(self.model.opt.timestep)
+
+    def render(self):
+        self.begin_render_scene()
+        self.finish_render_scene()
+
+    def finish_render_scene(self):
+        super().finish_render_scene()
+        self._capture_video_frame()
 
     def _send_control_sim_dynamics(self, command, **kwargs):
         """

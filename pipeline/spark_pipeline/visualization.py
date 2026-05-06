@@ -42,7 +42,8 @@ def render_value_based_debug_info(
     robot_frames, 
     dist_robot_to_env,
     robot_cfg: RobotConfig,
-    enable_safe_zone_render=False
+    enable_safe_zone_render=False,
+    render_robot_collision_volumes=True,
     ):
 
     robot_base_frame = agent_feedback["robot_base_frame"]
@@ -121,33 +122,34 @@ def render_value_based_debug_info(
 
     # ----------------------------- collision volumes ---------------------------- #
     # render robot collision volumes
-    for frame_id, frame_world in enumerate(robot_frames):
-        
-        geom = robot_cfg.CollisionVol[robot_cfg.Frames(frame_id)]
-        
-        # highlight if triggering any phi
-        if any(frame_id in pair for pair in active_pairs_unsafe_self) or any(frame_id == _frame_id for _frame_id, _ in active_pairs_unsafe_env):
-            geom.color = VizColor.unsafe
-        elif any(frame_id in pair for pair in active_pairs_hold_self) or any(frame_id == _frame_id for _frame_id, _ in active_pairs_hold_env):
-            geom.color = VizColor.hold
-        else:
-            if frame_id in safety_index.env_collision_vol_ignore:
-                geom.color = VizColor.collision_volume_ignored
+    if render_robot_collision_volumes:
+        for frame_id, frame_world in enumerate(robot_frames):
+            
+            geom = robot_cfg.CollisionVol[robot_cfg.Frames(frame_id)]
+            
+            # highlight if triggering any phi
+            if any(frame_id in pair for pair in active_pairs_unsafe_self) or any(frame_id == _frame_id for _frame_id, _ in active_pairs_unsafe_env):
+                geom.color = VizColor.unsafe
+            elif any(frame_id in pair for pair in active_pairs_hold_self) or any(frame_id == _frame_id for _frame_id, _ in active_pairs_hold_env):
+                geom.color = VizColor.hold
             else:
-                geom.color = VizColor.collision_volume
-        
-        # todo generalize this to handle different geometry types
-        if geom.type == "sphere":
-            render_sphere_fn(frame_world[:3,3], frame_world[:3,:3], geom.attributes["radius"]*np.ones(3), geom.color)
-        elif geom.type == "box":
-            render_box_fn(frame_world[:3,3],
-                          frame_world[:3,:3], 
-                          np.array([geom.attributes["length"], 
-                                    geom.attributes["width"], 
-                                    geom.attributes["height"]]), 
-                          geom.color)
-        else:
-            raise ValueError(f'Unknown geometry type: {geom.type}')
+                if frame_id in safety_index.env_collision_vol_ignore:
+                    geom.color = VizColor.collision_volume_ignored
+                else:
+                    geom.color = VizColor.collision_volume
+            
+            # todo generalize this to handle different geometry types
+            if geom.type == "sphere":
+                render_sphere_fn(frame_world[:3,3], frame_world[:3,:3], geom.attributes["radius"]*np.ones(3), geom.color)
+            elif geom.type == "box":
+                render_box_fn(frame_world[:3,3],
+                              frame_world[:3,:3], 
+                              np.array([geom.attributes["length"], 
+                                        geom.attributes["width"], 
+                                        geom.attributes["height"]]), 
+                              geom.color)
+            else:
+                raise ValueError(f'Unknown geometry type: {geom.type}')
     for pair in active_pairs_unsafe_self:
         fname1 = robot_cfg.Frames(pair[0]).name
         fname2 = robot_cfg.Frames(pair[1]).name
